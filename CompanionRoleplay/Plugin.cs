@@ -8,7 +8,8 @@ using static System.Runtime.CompilerServices.RuntimeHelpers;
 
 namespace CompanionRoleplay
 {
-    [BepInPlugin("com.user.companionroleplay", "Companion Roleplay", "1.0.0")]
+    [BepInPlugin("com.lorifel007.companionroleplay", "Companion Roleplay", "1.0.0")]
+
     public class Plugin : BaseUnityPlugin
     {
         public static ManualLogSource Log;
