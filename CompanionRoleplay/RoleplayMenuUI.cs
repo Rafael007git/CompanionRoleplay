@@ -9,11 +9,13 @@ namespace CompanionRoleplay
         private GameObject _customPanel;
         private CharacterCustomization _targetCompanion;
 
+        private Transform _followBtnTrans;
+        private Text _followBtnText;
+
         private bool IsMenuOpen => _customPanel != null && _customPanel.activeSelf;
 
         private void Update()
         {
-            // Пока меню открыто, гарантируем свободный курсор
             if (IsMenuOpen)
             {
                 Cursor.visible = true;
@@ -57,11 +59,28 @@ namespace CompanionRoleplay
                 BuildNativePanel();
             }
 
+            RefreshFollowButton();
+
             if (_customPanel != null)
             {
                 _customPanel.SetActive(true);
                 Cursor.visible = true;
                 Cursor.lockState = CursorLockMode.None;
+            }
+        }
+
+        private void RefreshFollowButton()
+        {
+            if (_followBtnTrans == null) return;
+
+            Companion comp = _targetCompanion != null ? _targetCompanion.GetComponent<Companion>() : null;
+            bool canFollow = comp != null && SomaticBridge.CanFollow(comp);
+
+            _followBtnTrans.gameObject.SetActive(canFollow);
+
+            if (canFollow && _followBtnText != null)
+            {
+                _followBtnText.text = SomaticBridge.IsFollowing(comp) ? "STOP FOLLOW" : "FOLLOW ME";
             }
         }
 
@@ -83,7 +102,6 @@ namespace CompanionRoleplay
             _customPanel = Instantiate(origPanel, origPanel.transform.parent);
             _customPanel.name = "CompanionRoleplayOptionsPanel";
 
-            // Собираем все дочерние кнопки шаблона
             List<Transform> children = new List<Transform>();
             for (int i = 0; i < _customPanel.transform.childCount; i++)
             {
@@ -92,7 +110,7 @@ namespace CompanionRoleplay
 
             if (children.Count == 0) return;
 
-            // Первую кнопку настраиваем как "CARRY"
+            // 1. CARRY
             Transform carryBtnTrans = children[0];
             SetupOptionButton(carryBtnTrans, "CARRY", () =>
             {
@@ -100,19 +118,48 @@ namespace CompanionRoleplay
                 CloseMenu();
                 if (target != null)
                 {
+                    Companion comp = target.GetComponent<Companion>();
+                    if (comp != null)
+                    {
+                        SomaticBridge.StopFollowing(comp);
+                    }
                     CarryManager.Instance.StartCarry(target);
                 }
             });
 
-            // Вторую кнопку (или клон первой) настраиваем как "CLOSE"
-            Transform closeBtnTrans = children.Count > 1
+            // 2. FOLLOW ME / STOP FOLLOW
+            _followBtnTrans = children.Count > 1
                 ? children[1]
+                : Instantiate(carryBtnTrans, _customPanel.transform);
+
+            _followBtnText = _followBtnTrans.GetComponentInChildren<Text>();
+
+            SetupOptionButton(_followBtnTrans, "FOLLOW ME", () =>
+            {
+                CharacterCustomization target = _targetCompanion;
+                CloseMenu();
+                if (target != null)
+                {
+                    Companion comp = target.GetComponent<Companion>();
+                    if (comp != null)
+                    {
+                        SomaticBridge.ToggleFollow(comp);
+                    }
+                }
+            });
+
+            // 3. CLOSE
+            Transform closeBtnTrans = children.Count > 2
+                ? children[2]
                 : Instantiate(carryBtnTrans, _customPanel.transform);
 
             SetupOptionButton(closeBtnTrans, "CLOSE", CloseMenu);
 
-            // Все остальные кнопки из шаблона (RELOCATE, DESTROY и т.д.) скрываем/удаляем
-            for (int i = 2; i < children.Count; i++)
+            carryBtnTrans.SetAsFirstSibling();
+            _followBtnTrans.SetSiblingIndex(1);
+            closeBtnTrans.SetAsLastSibling();
+
+            for (int i = 3; i < children.Count; i++)
             {
                 Destroy(children[i].gameObject);
             }
@@ -122,7 +169,6 @@ namespace CompanionRoleplay
         {
             btnTransform.gameObject.SetActive(true);
 
-            // Отключаем локализатор, чтобы игра не перезаписывала наш текст
             LocalizationText locText = btnTransform.GetComponentInChildren<LocalizationText>();
             if (locText != null)
             {
@@ -138,7 +184,6 @@ namespace CompanionRoleplay
             Button btn = btnTransform.GetComponent<Button>();
             if (btn != null)
             {
-                // Отключаем старые persistent-события из инспектора Unity и очищаем динамические
                 for (int i = 0; i < btn.onClick.GetPersistentEventCount(); i++)
                 {
                     btn.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
