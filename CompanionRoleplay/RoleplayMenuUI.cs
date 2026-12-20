@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -6,16 +7,25 @@ namespace CompanionRoleplay
 {
     public class RoleplayMenuUI : MonoBehaviour
     {
+        public static bool IsChoosingCallCompanion { get; private set; }
+
         private GameObject _customPanel;
         private CharacterCustomization _targetCompanion;
 
+        private Transform _carryBtnTrans;
         private Transform _followBtnTrans;
         private Text _followBtnText;
+        private Transform _callBtnTrans;
 
         private bool IsMenuOpen => _customPanel != null && _customPanel.activeSelf;
 
         private void Update()
         {
+            if (IsChoosingCallCompanion && (Global.code == null || Global.code.uiChooseCompanion == null || !Global.code.uiChooseCompanion.gameObject.activeInHierarchy))
+            {
+                IsChoosingCallCompanion = false;
+            }
+
             if (IsMenuOpen)
             {
                 Cursor.visible = true;
@@ -24,6 +34,12 @@ namespace CompanionRoleplay
 
             if (Input.GetKeyDown(Plugin.InteractionKey.Value))
             {
+                if (IsChoosingCallCompanion)
+                {
+                    CancelCallChooser();
+                    return;
+                }
+
                 if (IsMenuOpen)
                 {
                     CloseMenu();
@@ -37,7 +53,9 @@ namespace CompanionRoleplay
                 }
 
                 CharacterCustomization nearest = FindNearestVisibleCompanion(Plugin.GrabDistance.Value);
-                if (nearest != null)
+                bool canCallAnyone = SomaticBridge.HasAnyCallableCompanion();
+
+                if (nearest != null || canCallAnyone)
                 {
                     OpenMenu(nearest);
                 }
@@ -48,7 +66,7 @@ namespace CompanionRoleplay
         {
             if (Global.code == null || Global.code.uiCombat == null || Global.code.uiCombat.interactionOptionsPanel == null)
             {
-                Plugin.Log.LogError("[RoleplayMenuUI] Global.code.uiCombat.interactionOptionsPanel недоступен!");
+                Plugin.Log.LogError("[RoleplayMenuUI] Global.code.uiCombat.interactionOptionsPanel is unavailable!");
                 return;
             }
 
@@ -59,7 +77,7 @@ namespace CompanionRoleplay
                 BuildNativePanel();
             }
 
-            RefreshFollowButton();
+            RefreshButtonsVisibility();
 
             if (_customPanel != null)
             {
@@ -69,18 +87,32 @@ namespace CompanionRoleplay
             }
         }
 
-        private void RefreshFollowButton()
+        private void RefreshButtonsVisibility()
         {
-            if (_followBtnTrans == null) return;
-
             Companion comp = _targetCompanion != null ? _targetCompanion.GetComponent<Companion>() : null;
-            bool canFollow = comp != null && SomaticBridge.CanFollow(comp);
 
-            _followBtnTrans.gameObject.SetActive(canFollow);
-
-            if (canFollow && _followBtnText != null)
+            // 1. CARRY — только если рядом есть целевая компаньонка
+            if (_carryBtnTrans != null)
             {
-                _followBtnText.text = SomaticBridge.IsFollowing(comp) ? "STOP FOLLOW" : "FOLLOW ME";
+                _carryBtnTrans.gameObject.SetActive(_targetCompanion != null);
+            }
+
+            // 2. FOLLOW ME / STOP FOLLOW — только если рядом есть свободная целевая компаньонка
+            if (_followBtnTrans != null)
+            {
+                bool canFollow = comp != null && SomaticBridge.CanFollow(comp);
+                _followBtnTrans.gameObject.SetActive(canFollow);
+
+                if (canFollow && _followBtnText != null)
+                {
+                    _followBtnText.text = SomaticBridge.IsFollowing(comp) ? "STOP FOLLOW" : "FOLLOW ME";
+                }
+            }
+
+            // 3. CALL — всегда, если есть хоть одна доступная для вызова компаньонка
+            if (_callBtnTrans != null)
+            {
+                _callBtnTrans.gameObject.SetActive(SomaticBridge.HasAnyCallableCompanion());
             }
         }
 
@@ -94,6 +126,93 @@ namespace CompanionRoleplay
 
             Cursor.visible = false;
             Cursor.lockState = CursorLockMode.Locked;
+        }
+
+        private void OpenCallChooser()
+        {
+            CloseMenu();
+
+            if (Global.code == null || Global.code.uiChooseCompanion == null)
+            {
+                Plugin.Log.LogError("[RoleplayMenuUI] Global.code.uiChooseCompanion is unavailable!");
+                return;
+            }
+
+            var chooser = Global.code.uiChooseCompanion;
+            IsChoosingCallCompanion = true;
+
+            if (chooser.iconHolderSelectionPanel != null && chooser.iconHolderSelectionPanel.parent != null)
+            {
+                chooser.iconHolderSelectionPanel.parent.gameObject.SetActive(true);
+            }
+
+            if (chooser.txtNoAvailable != null)
+            {
+                chooser.txtNoAvailable.text = "";
+            }
+
+            for (int i = chooser.iconHolderSelectionPanel.childCount - 1; i >= 0; i--)
+            {
+                Destroy(chooser.iconHolderSelectionPanel.GetChild(i).gameObject);
+            }
+
+            if (Global.code.companions != null && Global.code.companions.items != null)
+            {
+                for (int i = 0; i < Global.code.companions.items.Count; i++)
+                {
+                    Transform unit = Global.code.companions.items[i];
+                    if (unit == null) continue;
+
+                    Companion comp = unit.GetComponent<Companion>();
+                    if (comp == null || !SomaticBridge.CanCall(comp))
+                        continue;
+
+                    Transform iconTrans = Instantiate(chooser.iconPrefab);
+                    iconTrans.SetParent(chooser.iconHolderSelectionPanel, false);
+                    iconTrans.localScale = Vector3.one;
+
+                    CompanionSelectionIcon icon = iconTrans.GetComponent<CompanionSelectionIcon>();
+                    if (icon != null)
+                    {
+                        icon.Initiate(unit, true);
+                    }
+
+                    Button btn = iconTrans.GetComponentInChildren<Button>();
+                    if (btn != null)
+                    {
+                        for (int p = 0; p < btn.onClick.GetPersistentEventCount(); p++)
+                        {
+                            btn.onClick.SetPersistentListenerState(p, UnityEngine.Events.UnityEventCallState.Off);
+                        }
+                        btn.onClick.RemoveAllListeners();
+
+                        Companion targetComp = comp;
+                        btn.onClick.AddListener(() =>
+                        {
+                            CancelCallChooser();
+                            if (RM.code != null && RM.code.sndSelectCompanion != null)
+                            {
+                                RM.code.PlayOneShot(RM.code.sndSelectCompanion);
+                            }
+                            SomaticBridge.CallCompanion(targetComp);
+                        });
+                    }
+                }
+            }
+
+            chooser.gameObject.SetActive(true);
+            Global.code.onGUI = true;
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
+        }
+
+        private static void CancelCallChooser()
+        {
+            IsChoosingCallCompanion = false;
+            if (Global.code != null && Global.code.uiChooseCompanion != null)
+            {
+                Global.code.uiChooseCompanion.Close();
+            }
         }
 
         private void BuildNativePanel()
@@ -111,8 +230,8 @@ namespace CompanionRoleplay
             if (children.Count == 0) return;
 
             // 1. CARRY
-            Transform carryBtnTrans = children[0];
-            SetupOptionButton(carryBtnTrans, "CARRY", () =>
+            _carryBtnTrans = children[0];
+            SetupOptionButton(_carryBtnTrans, "CARRY", () =>
             {
                 CharacterCustomization target = _targetCompanion;
                 CloseMenu();
@@ -130,7 +249,7 @@ namespace CompanionRoleplay
             // 2. FOLLOW ME / STOP FOLLOW
             _followBtnTrans = children.Count > 1
                 ? children[1]
-                : Instantiate(carryBtnTrans, _customPanel.transform);
+                : Instantiate(_carryBtnTrans, _customPanel.transform);
 
             _followBtnText = _followBtnTrans.GetComponentInChildren<Text>();
 
@@ -148,18 +267,27 @@ namespace CompanionRoleplay
                 }
             });
 
-            // 3. CLOSE
-            Transform closeBtnTrans = children.Count > 2
+            // 3. CALL
+            _callBtnTrans = children.Count > 2
                 ? children[2]
-                : Instantiate(carryBtnTrans, _customPanel.transform);
+                : Instantiate(_carryBtnTrans, _customPanel.transform);
+
+            SetupOptionButton(_callBtnTrans, "CALL", OpenCallChooser);
+
+            // 4. CLOSE
+            Transform closeBtnTrans = children.Count > 3
+                ? children[3]
+                : Instantiate(_carryBtnTrans, _customPanel.transform);
 
             SetupOptionButton(closeBtnTrans, "CLOSE", CloseMenu);
 
-            carryBtnTrans.SetAsFirstSibling();
+            // Order top to bottom: CARRY -> FOLLOW -> CALL -> CLOSE
+            _carryBtnTrans.SetAsFirstSibling();
             _followBtnTrans.SetSiblingIndex(1);
+            _callBtnTrans.SetSiblingIndex(2);
             closeBtnTrans.SetAsLastSibling();
 
-            for (int i = 3; i < children.Count; i++)
+            for (int i = 4; i < children.Count; i++)
             {
                 Destroy(children[i].gameObject);
             }
@@ -233,5 +361,6 @@ namespace CompanionRoleplay
 
             return bestTarget;
         }
+
     }
 }
